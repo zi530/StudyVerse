@@ -1,3 +1,7 @@
+import * as study from './studyTimer.js'
+import { getStudyStatistics, getStudyRecords } from './services/studyService.js'
+import { openChat, closeChat, updateChatMembers, sendChat } from './chat.js'
+import * as roomApi from './services/roomService.js'
 import {
   signIn,
   signUp,
@@ -20,17 +24,13 @@ const defaults = {
   furniture: { shelf: true, desk: true, lamp: true },
   records: [],
   friends: ['Amy', 'Kevin', 'Yuki'],
-  rooms: [
-    { name: '台大總圖靜謐自習室', type: '考試準備', people: 24 },
-    { name: '清晨咖啡廳自習室', type: '英文學習', people: 16 },
-    { name: '財務管理期末考準備室', type: '財務管理', people: 8 },
-    { name: '深夜程式設計工作坊', type: '程式設計', people: 12 },
-  ],
   challenges: [false, false, false, false, false],
   bio: '',
   subject: '財務管理',
   weeklyGoal: 15,
-  challengeDate: new Date().toLocaleDateString('en-CA'),
+  challengeDate: new Date().toLocaleDateString('sv-SE', {
+    timeZone: 'Asia/Taipei',
+  }),
   challengeXP: 0,
   claimedRewards: [],
 }
@@ -46,6 +46,8 @@ function loadProgress() {
         localStorage.getItem('studyverse-state:' + currentUser.id) || '{}',
       ),
     }
+    state.records = [] // 不匯入舊展示紀錄
+    delete state.rooms // 不沿用舊展示房間
     state.furniture = { ...defaults.furniture, ...state.furniture }
     state.challenges = Array.isArray(state.challenges)
       ? [...state.challenges, false, false].slice(0, 5)
@@ -55,9 +57,14 @@ function loadProgress() {
     state.weeklyGoal = state.weeklyGoal || 15
     state.subject = state.subject || '財務管理'
     state.bio = state.bio || ''
-    if (state.challengeDate !== new Date().toLocaleDateString('en-CA')) {
+    if (
+      state.challengeDate !==
+      new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' })
+    ) {
       state.challenges = [false, false, false, false, false]
-      state.challengeDate = new Date().toLocaleDateString('en-CA')
+      state.challengeDate = new Date().toLocaleDateString('sv-SE', {
+        timeZone: 'Asia/Taipei',
+      })
       state.challengeXP = 0
       state.joinedRoomToday = false
       state.wateredToday = false
@@ -69,17 +76,12 @@ function loadProgress() {
 }
 function saveProgress() {
   if (!currentUser) return
-  const { name, bio, goal, weeklyGoal, subject, ...progress } = state
+  const { name, bio, goal, weeklyGoal, subject, records, ...progress } = state
   localStorage.setItem(
     'studyverse-state:' + currentUser.id,
     JSON.stringify(progress),
   )
 }
-let duration = 25 * 60,
-  remaining = duration,
-  tick = null,
-  liveRemaining = 45 * 60,
-  liveTick = null
 const $ = (id) => document.getElementById(id)
 function persist() {
   saveProgress()
@@ -101,9 +103,10 @@ const titles = {
   analytics: ['學習統計', '每一份努力，都值得被記錄。'],
   challenges: ['每日挑戰與成就', '每天進步一點點，讓努力累積成就。'],
   profile: ['個人資料', '管理你的學習檔案與專注目標。'],
-  live: ['深夜專注讀書室', '與夥伴一起安靜專注。'],
+  live: ['自習室', '與夥伴一起安靜專注。'],
 }
 function go(v) {
+  if (activeRoom && v !== 'live') return exitRoom(v)
   document
     .querySelectorAll('.view')
     .forEach((x) => x.classList.remove('active'))
@@ -114,8 +117,8 @@ function go(v) {
   $('page-title').textContent = (titles[v] || titles.home)[0]
   $('page-sub').textContent = (titles[v] || titles.home)[1]
   location.hash = v
-  if (v === 'live') {
-  }
+  if (['home', 'analytics', 'timer', 'profile'].includes(v)) refreshStudy()
+  if (v === 'rooms' || v === 'home') refreshRooms()
   renderAll()
   window.scrollTo(0, 0)
 }
@@ -126,57 +129,56 @@ document.querySelectorAll('.nav').forEach((a) =>
   }),
 )
 
-// 專注計時與完成紀錄
-function fmt(s) {
+// 學習資料只取自雲端。跨日依結束時間歸入臺北日期。
+const zone = 'Asia/Taipei'
+const taipeiDay = (date) =>
+  new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(date)
+function formatTime(seconds) {
+  const value = Math.round(seconds)
+  const rest = value % 60
   return (
-    String(Math.floor(s / 60)).padStart(2, '0') +
-    ':' +
-    String(s % 60).padStart(2, '0')
+    (value >= 60 || !rest ? Math.floor(value / 60) + ' 分鐘' : '') +
+    (rest ? ' ' + rest + ' 秒' : '')
   )
 }
-function setTimer(m) {
-  pauseTimer()
-  duration = m * 60
-  remaining = duration
-  $('clock').textContent = fmt(remaining)
-  $('timer-state').textContent = m === 5 ? '休息時間' : '準備就緒'
-}
-function startTimer() {
-  if (tick) return
-  $('timer-state').textContent = '專注中…'
-  $('timer-start').textContent = '進行中'
-  tick = setInterval(() => {
-    remaining--
-    $('clock').textContent = fmt(remaining)
-    if (remaining <= 0) {
-      pauseTimer()
-      const mins = Math.round(duration / 60)
-      state.records.unshift({
-        subject: $('subject').value,
-        minutes: mins,
-        date: new Date().toLocaleString('zh-TW'),
-      })
-      state.xp += 15
-      toast('專注完成！獲得 15 XP')
-      persist()
-      setTimer(25)
-    }
-  }, 1000)
-}
-function pauseTimer() {
-  if (tick) {
-    clearInterval(tick)
-    tick = null
+let stats = null
+let studyVersion = 0
+function asRecord(row) {
+  return {
+    subject: row.subject,
+    seconds: row.duration_seconds,
+    minutes: row.duration_seconds / 60,
+    day: taipeiDay(new Date(row.ended_at)),
+    date: new Date(row.ended_at).toLocaleString('zh-TW', { timeZone: zone }),
   }
-  $('timer-state').textContent = '已暫停'
-  $('timer-start').textContent = '繼續'
 }
-function resetTimer() {
-  pauseTimer()
-  remaining = duration
-  $('clock').textContent = fmt(remaining)
-  $('timer-state').textContent = '準備就緒'
-  $('timer-start').textContent = '開始'
+async function refreshStudy() {
+  const user = currentUser
+  if (!user) return
+  const version = ++studyVersion
+  try {
+    const [summary, records] = await Promise.all([
+      getStudyStatistics(),
+      getStudyRecords(),
+    ])
+    if (user !== currentUser || version !== studyVersion) return
+    stats = summary
+    state.records = records.map(asRecord)
+    renderAll(true)
+  } catch (error) {
+    if (user === currentUser && version === studyVersion) {
+      $('analytics-records').textContent = error.message
+      toast(error.message)
+    }
+  }
+}
+function studySaved(row) {
+  if (row.status === 'completed') {
+    if (!row.room_id) state.xp += 15
+    persist()
+    toast(row.room_id ? '共同專注已儲存！' : '專注完成！獲得 15 XP')
+  } else toast('已取消本次專注。')
+  refreshStudy()
 }
 
 // 花園成長與家具顯示
@@ -215,32 +217,247 @@ function renderGarden() {
   $('garden-level').textContent = Math.floor(state.xp / 600) + 1
 }
 
-// 本機自習室與好友清單
+// 雲端房間與成員只保留在記憶體，不寫入本機學習紀錄。
+let rooms = []
+let roomNotice = ''
+let activeRoom = null
+let stopWatching = null
+let listVersion = 0
+let roomTask = null
+
+function roomCard(room, quick = false) {
+  const label = room.myRole ? '進入自習室' : '加入自習室'
+  const detail = [
+    room.subject,
+    room.is_private ? '私人' : '公開',
+    room.myRole === 'owner' ? '我是房主' : room.myRole ? '已加入' : '',
+    room.max_members ? '上限 ' + room.max_members + ' 人' : '',
+  ]
+    .filter(Boolean)
+    .join('・')
+  return `<div class="room ${quick ? '' : 'between mobile-stack'}"><div><b>${sticker('open-book')} ${esc(room.name)}</b><p class="muted">${esc(detail)}</p></div><button class="btn secondary" data-action="joinRoom" data-value="${esc(room.id)}">${label}</button></div>`
+}
+
 function renderRooms() {
-  let q = ($('room-search')?.value || '').toLowerCase(),
-    f = $('room-filter')?.value || ''
+  const query = $('room-search').value.trim().toLowerCase()
+  const subject = $('room-filter').value
+  const matches = rooms.filter(
+    (r) =>
+      r.name.toLowerCase().includes(query) &&
+      (!subject || subject === r.subject),
+  )
+  const quick = rooms.find((r) => r.myRole) || rooms[0]
+  $('quick-room').innerHTML = quick
+    ? roomCard(quick, true)
+    : '<button class="btn secondary" data-action="go" data-value="rooms">探索自習室</button>'
   $('rooms-list').innerHTML =
-    state.rooms
-      .filter((r) => r.name.toLowerCase().includes(q) && (!f || r.type === f))
-      .map(
-        (r, i) =>
-          `<div class="room between mobile-stack"><div><b>${sticker('open-book', '')} ${esc(r.name)}</b><p class="muted">${esc(r.type)}・${r.people} 人在線</p></div><button class="btn secondary" data-action="joinRoom" data-value="${esc(r.name)}">加入自習室</button></div>`,
-      )
-      .join('') ||
-    '<div class="empty-state"><img src="/assets/night-room.png" alt=""><b>找不到符合的自習室</b><span>試試其他關鍵字，或建立一間新房間。</span></div>'
+    matches.map((r) => roomCard(r)).join('') ||
+    `<div class="empty-state"><img src="/assets/night-room.png" alt=""><b>${esc(roomNotice || '找不到符合的自習室')}</b></div>`
 }
-function joinRoom(name) {
+
+async function refreshRooms() {
+  const version = ++listVersion
+  if (!currentUser) return
+  roomNotice = '正在讀取自習室…'
+  renderRooms()
+  try {
+    const list = await roomApi.getRooms()
+    if (version !== listVersion) return
+    rooms = list
+    roomNotice = ''
+  } catch (error) {
+    if (version !== listVersion) return
+    rooms = []
+    roomNotice = error.message
+  }
+  renderRooms()
+}
+
+// 同一次只處理一個房間操作，切換帳號後忽略原帳號的結果。
+async function runRoomTask(operation) {
+  if (!currentUser || roomTask) return
+  const user = currentUser
+  roomTask = user
+  const buttons = document.querySelectorAll(
+    '#view-live button[data-action^="live"],[data-action="leaveRoom"],[data-action="createRoom"],[data-action="joinRoom"],[data-action="joinByCode"]',
+  )
+  buttons.forEach((b) => (b.disabled = true))
+  try {
+    await operation(user)
+  } catch (error) {
+    if (user === currentUser) toast(error.message)
+  } finally {
+    if (roomTask === user) roomTask = null
+    buttons.forEach((b) => (b.disabled = false))
+  }
+}
+
+function createRoom() {
+  return runRoomTask(async (user) => {
+    const room = await roomApi.createRoom({
+      name: $('new-room').value,
+      subject: $('new-type').value,
+      is_private: $('new-private').checked,
+    })
+    if (user !== currentUser) return
+    closeModal()
+    await enterRoom(room, user)
+  })
+}
+
+function joinRoom(id) {
+  return runRoomTask(async (user) => {
+    const input = $('room-code').value.trim()
+    let room = rooms.find((r) => (id ? r.id === id : r.room_code === input))
+    if (id && !room) throw new Error('房間清單已變更，請重新選擇。')
+    const code = room?.room_code || input
+    if (!room?.myRole) {
+      await roomApi.joinRoom(code)
+      if (user !== currentUser) return
+      // 私人房間可能在加入後才看得見，不依賴 RPC 回傳格式。
+      if (!room) {
+        const list = await roomApi.getRooms()
+        room =
+          list.find((r) => r.room_code === code) ||
+          list.find((r) => r.room_code?.toUpperCase() === code.toUpperCase())
+      }
+    }
+    if (!room) throw new Error('找不到房間，請重新整理自習室清單。')
+    await enterRoom(room, user)
+  })
+}
+
+const statusLabels = { idle: '待機', focus: '專注中', break: '休息中' }
+function displayMembers(room, members) {
+  const mine = members.find((m) => m.user_id === currentUser.id)
+  if (!mine) throw new Error('尚未取得房間成員資格，請重新整理清單。')
+  room.myRole = mine.role
+  room.status = mine.focus_status
+  $('leave-room').textContent = mine.role === 'owner' ? '返回清單' : '離開房間'
+  $('live-info').textContent = [
+    room.subject,
+    room.is_private ? '私人' : '公開',
+    members.length +
+      (room.max_members ? ' / ' + room.max_members : '') +
+      ' 位成員',
+  ].join('・')
+  $('live-members').replaceChildren(
+    ...members.map((member) => {
+      const tag = document.createElement('span')
+      tag.className = 'tag'
+      const name =
+        member === mine
+          ? '我'
+          : room.people?.get(member.user_id)?.display_name ||
+            member.user_id.slice(0, 6)
+      tag.textContent =
+        (member.role === 'owner' ? '房主 ' : '成員 ') +
+        name +
+        '・' +
+        statusLabels[member.focus_status]
+      return tag
+    }),
+  )
+}
+
+async function enterRoom(room, user) {
+  if (user !== currentUser) return
+  const members = await roomApi.getRoomMembers(room.id)
+  if (user !== currentUser) return
+  const current = { ...room }
+  displayMembers(current, members)
+  activeRoom = current
+  $('live-name').textContent = room.name
+  $('live-code').textContent = '房間代碼 ' + room.room_code
+  $('room-code').value = ''
+  titles.live[0] = room.name
   state.joinedRoomToday = true
-  persist()
   go('live')
-  $('page-sub').textContent = '已加入：' + name
-  toast('已進入自習室（本機示範模式）')
+  current.members = members
+  openChat(current, user.id, members, (people) => {
+    if (activeRoom !== current) return
+    current.people = people
+    displayMembers(current, current.members)
+  })
+  stopWatching = roomApi.watchMembers(room.id, refreshMembers)
 }
-function leaveRoom() {
-  livePause()
-  go('rooms')
-  toast('已離開自習室')
+
+let memberVersion = 0
+async function refreshMembers() {
+  const room = activeRoom
+  const version = ++memberVersion
+  if (!room) return
+  try {
+    const members = await roomApi.getRoomMembers(room.id)
+    if (room !== activeRoom || version !== memberVersion) return
+    if (!members.some((m) => m.user_id === currentUser.id)) {
+      clearRoom()
+      go('rooms')
+      toast('已不在此房間。')
+      return
+    }
+    room.members = members
+    displayMembers(room, members)
+    updateChatMembers(room, members)
+    if (room.status !== 'focus' && study.studyingIn(room.id)) study.pause()
+  } catch (error) {
+    if (room === activeRoom) $('live-info').textContent = error.message
+  }
 }
+
+function clearRoom() {
+  stopWatching?.()
+  stopWatching = null
+  if (activeRoom && study.studyingIn(activeRoom.id)) study.pause()
+  activeRoom = null
+  $('live-members').replaceChildren()
+  $('live-code').textContent =
+    $('live-name').textContent =
+    $('live-info').textContent =
+      ''
+  closeChat()
+}
+
+async function syncRoomFocus(id, status) {
+  const room = activeRoom
+  if (room?.id !== id) return
+  await roomApi.updateFocusStatus(id, status)
+  if (room !== activeRoom) return
+  room.status = status
+  await refreshMembers()
+}
+function setFocus(status) {
+  return runRoomTask(async () => {
+    const room = activeRoom
+    if (!room) return
+    if (status === 'focus') await study.start(room)
+    else {
+      if (study.studyingIn(room.id)) study.pause()
+      await syncRoomFocus(room.id, 'break')
+    }
+  })
+}
+
+// 切換分頁只結束專注。只有一般成員明確按下離開才刪除自己的成員紀錄。
+function exitRoom(view, remove = false) {
+  return runRoomTask(async () => {
+    const room = activeRoom
+    if (!room) return
+    if (study.studyingIn(room.id)) {
+      if (remove && room.myRole === 'member') {
+        if (!(await study.finish('cancelled'))) return
+      } else study.pause()
+    }
+    if (room !== activeRoom) return
+    if (remove && room.myRole === 'member') await roomApi.leaveRoom(room.id)
+    else if (room.status !== 'idle')
+      await roomApi.updateFocusStatus(room.id, 'idle')
+    if (room !== activeRoom) return
+    clearRoom()
+    go(view)
+  })
+}
+
 function renderFriends() {
   $('friends-list').innerHTML = state.friends
     .map(
@@ -263,12 +480,7 @@ const questDefs = [
     desc: '完成一段完整的專注時段，替今天揭開序幕。',
     reward: 20,
     icon: 'pomodoro',
-    test: () =>
-      state.records.some(
-        (r) =>
-          r.minutes >= 25 &&
-          String(r.date).includes(new Date().toLocaleDateString('zh-TW')),
-      ),
+    test: () => stats?.todayLongestSeconds >= 1500,
   },
   {
     title: '今日累積學習 2 小時',
@@ -300,10 +512,7 @@ const questDefs = [
   },
 ]
 function todayMinutes() {
-  const today = new Date().toLocaleDateString('zh-TW')
-  return state.records
-    .filter((r) => String(r.date).includes(today))
-    .reduce((a, r) => a + r.minutes, 0)
+  return (stats?.todaySeconds ?? 0) / 60
 }
 function syncDailyChallenges() {
   questDefs.forEach((q, i) => {
@@ -343,17 +552,27 @@ function renderChallenges() {
 }
 function renderBadges() {
   const items = [
-    ['初學者', '完成第一次專注', state.records.length >= 1, 'pomodoro'],
-    ['持之以恆', '累積 5 次專注', state.records.length >= 5, 'calendar'],
+    ['初學者', '完成第一次專注', (stats?.completedCount ?? 0) >= 1, 'pomodoro'],
+    [
+      '持之以恆',
+      '累積 5 次專注',
+      (stats?.completedCount ?? 0) >= 5,
+      'calendar',
+    ],
     [
       '專注達人',
       '累積 10 小時專注',
-      state.records.reduce((a, r) => a + r.minutes, 0) >= 600,
+      (stats?.totalSeconds ?? 0) / 60 >= 600,
       'xp-star',
     ],
     ['社交學習家', '新增 3 位好友', state.friends.length >= 3, 'study-friends'],
     ['花園園丁', '為植物澆水 5 次', (state.waterCount || 0) >= 5, 'leaf-plant'],
-    ['深夜學者', '完成 20 次專注', state.records.length >= 20, 'night-room'],
+    [
+      '深夜學者',
+      '完成 20 次專注',
+      (stats?.completedCount ?? 0) >= 20,
+      'night-room',
+    ],
   ]
   $('badge-grid').innerHTML = items
     .map(
@@ -373,7 +592,7 @@ function renderLeaderboard() {
   const rows = [
     {
       name: state.name,
-      minutes: state.records.reduce((a, r) => a + r.minutes, 0),
+      minutes: (stats?.totalSeconds ?? 0) / 60,
       you: true,
     },
     { name: 'Amy', minutes: 320 },
@@ -383,7 +602,7 @@ function renderLeaderboard() {
   $('leaderboard').innerHTML = rows
     .map(
       (r, i) =>
-        `<div class="leader-row"><div class="leader-rank">${i + 1}</div><div><b>${esc(r.name)} ${r.you ? '<span class="tag">你</span>' : ''}</b><div class="muted">本週專注累積</div></div><strong>${r.minutes} 分鐘</strong></div>`,
+        `<div class="leader-row"><div class="leader-rank">${i + 1}</div><div><b>${esc(r.name)} ${r.you ? '<span class="tag">你</span>' : ''}</b><div class="muted">本週專注累積</div></div><strong>${formatTime(r.seconds)}</strong></div>`,
     )
     .join('')
 }
@@ -421,46 +640,42 @@ function showChallengeTab(tab) {
 
 // 學習統計與畫面更新
 function renderAnalytics() {
-  let total = state.records.reduce((a, r) => a + r.minutes, 0)
-  $('total-hours').textContent = total + ' 分鐘'
-  $('session-count').textContent = state.records.length + ' 次'
-  $('avg-session').textContent =
-    (state.records.length ? Math.round(total / state.records.length) : 0) +
-    ' 分鐘'
+  $('total-hours').textContent = stats ? formatTime(stats.totalSeconds) : '—'
+  $('session-count').textContent = stats ? stats.completedCount + ' 次' : '—'
+  $('avg-session').textContent = stats ? formatTime(stats.averageSeconds) : '—'
+  $('weekly-time').textContent = stats ? formatTime(stats.weeklySeconds) : '—'
   $('analytics-xp').textContent = state.xp.toLocaleString() + ' XP'
   $('analytics-records').innerHTML =
     state.records
       .map(
         (r) =>
-          `<div class="record between"><b>${esc(r.subject)}</b><span>${r.minutes} 分鐘・${esc(r.date)}</span></div>`,
+          `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}・${esc(r.date)}</span></div>`,
       )
       .join('') ||
     '<div class="empty-state"><img src="/assets/open-book.png" alt=""><b>等待你的第一筆紀錄</b><span>完成專注後，學習統計會自動更新。</span></div>'
-  let vals = [0, 0, 0, 0, 0, 0, 0]
-  state.records.forEach((r) => {
-    let d = new Date(r.date).getDay()
-    vals[d] += r.minutes
-  })
+  const days = stats?.lastSevenDays || []
+  const vals = days.map((day) => Number((day.seconds / 60).toFixed(2)))
   $('analytics-chart').innerHTML = vals
     .map(
       (v, i) =>
-        `<div class="barwrap"><div class="bar" style="height:${Math.max(5, (v / Math.max(1, ...vals)) * 125)}px"></div>${['日', '一', '二', '三', '四', '五', '六'][i]}<br>${v}</div>`,
+        `<div class="barwrap"><div class="bar" style="height:${Math.max(5, (v / Math.max(1, ...vals)) * 125)}px"></div>${['日', '一', '二', '三', '四', '五', '六'][new Date(days[i].date).getUTCDay()]}<br>${v}</div>`,
     )
     .join('')
 }
 function renderRecords() {
   $('timer-records').innerHTML =
     state.records
+      .filter((row) => row.day === stats?.today)
       .slice(0, 6)
       .map(
         (r) =>
-          `<div class="record between"><b>${esc(r.subject)}</b><span>${r.minutes} 分鐘</span></div>`,
+          `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}</span></div>`,
       )
       .join('') ||
     '<div class="empty-state"><img src="/assets/pomodoro.png" alt=""><b>還沒有專注紀錄</b><span>開始第一段專注，讓努力留下足跡。</span></div>'
 }
 
-function renderAll() {
+function renderAll(keepProfileDraft = false) {
   let mins = todayMinutes(),
     level = Math.floor(state.xp / 600) + 1,
     levelXP = state.xp % 600,
@@ -468,25 +683,28 @@ function renderAll() {
   $('user-name').textContent = state.name
   $('level').textContent = level
   $('xp-home').textContent = state.xp.toLocaleString() + ' XP'
-  $('today-hours').textContent = mins + ' 分鐘'
+  $('today-hours').textContent = stats ? formatTime(stats.todaySeconds) : '—'
   $('goal-percent').textContent = pct + '%'
   $('goal-bar').style.width = pct + '%'
   $('streak').textContent = state.streak + ' 天'
   $('plant-progress').style.width = levelXP / 6 + '%'
   $('plant-xp').textContent = levelXP + ' / 600 XP'
-  $('profile-name').value = state.name
-  $('profile-bio').value = state.bio || ''
-  $('daily-goal').value = state.goal
-  $('weekly-goal').value = state.weeklyGoal || 15
-  $('profile-subject').value = state.subject || '財務管理'
+  if (!keepProfileDraft) {
+    $('profile-name').value = state.name
+    $('profile-bio').value = state.bio || ''
+    $('daily-goal').value = state.goal
+    $('weekly-goal').value = state.weeklyGoal || 15
+    $('profile-subject').value = state.subject || '財務管理'
+  }
   $('profile-display-name').textContent = state.name
   $('profile-level').textContent = 'Lv. ' + level
   $('profile-xp').textContent = state.xp.toLocaleString() + ' XP'
-  $('profile-sessions').textContent = state.records.length + ' 次'
+  $('profile-sessions').textContent = (stats?.completedCount ?? 0) + ' 次'
   $('profile-streak').textContent = state.streak + ' 天'
   $('profile-goal-label').textContent = pct + '%'
   $('profile-goal-bar').style.width = pct + '%'
-  $('profile-goal-caption').textContent = mins + ' / ' + state.goal + ' 分鐘'
+  $('profile-goal-caption').textContent =
+    Number(mins.toFixed(2)) + ' / ' + state.goal + ' 分鐘'
   $('profile-level-progress').textContent = levelXP + ' / 600 XP'
   $('profile-level-bar').style.width = levelXP / 6 + '%'
   $('profile-email-display').textContent = currentUser?.email || ''
@@ -495,7 +713,7 @@ function renderAll() {
       .slice(0, 5)
       .map(
         (r) =>
-          `<div class="record between"><b>${esc(r.subject)}</b><span>${r.minutes} 分鐘・${esc(r.date)}</span></div>`,
+          `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}・${esc(r.date)}</span></div>`,
       )
       .join('') ||
     '<div class="empty-state"><img src="/assets/open-book.png" alt=""><b>還沒有學習紀錄</b><span>完成第一段專注後，這裡會留下你的足跡。</span></div>'
@@ -567,7 +785,7 @@ function openModal(type) {
   if (type === 'create-room') {
     $('modal-title').textContent = '建立自習室'
     $('modal-body').innerHTML =
-      `<input id="new-room" class="field" placeholder="自習室名稱"><select id="new-type" class="field"><option>自由自習</option><option>考試準備</option><option>英文學習</option><option>財務管理</option><option>程式設計</option></select><button class="btn" data-action="createRoom">建立房間</button>`
+      `<input id="new-room" maxlength="60" class="field" placeholder="自習室名稱"><select id="new-type" class="field"><option>自由自習</option><option>考試準備</option><option>英文學習</option><option>財務管理</option><option>程式設計</option></select><label class="toggle"><input type="checkbox" id="new-private">私人房間（使用代碼加入）</label><button class="btn" data-action="createRoom">建立房間</button>`
   } else {
     $('modal-title').textContent = '新增好友'
     $('modal-body').innerHTML =
@@ -576,14 +794,6 @@ function openModal(type) {
 }
 function closeModal() {
   $('modal').classList.remove('show')
-}
-function createRoom() {
-  let n = $('new-room').value.trim()
-  if (!n) return toast('請輸入房間名稱')
-  state.rooms.unshift({ name: n, type: $('new-type').value, people: 1 })
-  closeModal()
-  persist()
-  toast('自習室已建立')
 }
 function addFriend() {
   let n = $('new-friend').value.trim()
@@ -595,34 +805,22 @@ function addFriend() {
   toast('好友已新增')
 }
 
-// 模擬共讀計時與留言
-function liveStart() {
-  if (liveTick) return
-  liveTick = setInterval(() => {
-    liveRemaining = Math.max(0, liveRemaining - 1)
-    $('live-clock').textContent = fmt(liveRemaining)
-    if (!liveRemaining) {
-      livePause()
-      toast('共同專注結束！')
-    }
-  }, 1000)
-}
-function livePause() {
-  clearInterval(liveTick)
-  liveTick = null
-}
-function sendChat() {
-  let v = $('chat-input').value.trim()
-  if (!v) return
-  let d = document.createElement('div')
-  d.className = 'bubble me'
-  d.textContent = state.name + '：' + v
-  $('chat-messages').append(d)
-  $('chat-input').value = ''
-  $('chat-messages').scrollTop = $('chat-messages').scrollHeight
-}
-function exportData() {
-  let blob = new Blob([JSON.stringify(state, null, 2)], {
+async function exportData() {
+  // 匯出時分頁讀完整紀錄，與畫面近期 50 筆的限制分開。
+  const user = currentUser
+  const records = []
+  try {
+    let page
+    do {
+      page = await getStudyRecords({ offset: records.length, limit: 500 })
+      if (user !== currentUser) return
+      records.push(...page.map(asRecord))
+    } while (page.length === 500)
+  } catch (error) {
+    if (user === currentUser) toast(error.message)
+    return
+  }
+  let blob = new Blob([JSON.stringify({ ...state, records }, null, 2)], {
       type: 'application/json',
     }),
     a = document.createElement('a')
@@ -692,15 +890,15 @@ function resetAccount() {
   $('auth-screen').style.display = 'grid'
   $('auth-form').reset()
   switchAuthMode('login')
-  duration = 25 * 60
-  resetTimer()
-  livePause()
-  liveRemaining = 45 * 60
-  $('live-clock').textContent = fmt(liveRemaining)
-  $('chat-messages')
-    .querySelectorAll('.me')
-    .forEach((node) => node.remove())
-  $('chat-input').value = ''
+  study.detach()
+  stats = null
+  studyVersion++
+  clearRoom()
+  rooms = []
+  listVersion++
+  roomTask = null
+  roomNotice = ''
+  $('room-code').value = ''
   $('room-search').value = ''
   $('room-filter').value = ''
   $('subject').selectedIndex = 0
@@ -732,6 +930,13 @@ async function restoreAccount() {
     currentUser = session.user
     loadProgress()
     applyProfile(profile)
+    study.attach({
+      id: currentUser.id,
+      notify: toast,
+      focus: syncRoomFocus,
+      saved: studySaved,
+      refresh: refreshStudy,
+    })
     $('auth-screen').style.display = 'none'
     $('main-app').classList.add('authenticated')
     go('home')
@@ -797,9 +1002,17 @@ async function handleAuth(event) {
 }
 
 async function logout() {
+  study.pause()
   const buttons = document.querySelectorAll('[data-action="logout"]')
   buttons.forEach((button) => (button.disabled = true))
   try {
+    if (activeRoom && activeRoom.status !== 'idle') {
+      try {
+        await roomApi.updateFocusStatus(activeRoom.id, 'idle')
+      } catch {
+        // 狀態同步失敗仍需允許登出。
+      }
+    }
     await signOut()
     revision++
     resetAccount()
@@ -817,23 +1030,26 @@ const actions = {
   logout,
   go,
   joinRoom,
-  startTimer,
-  pauseTimer,
-  resetTimer,
+  startTimer: () => study.start(),
+  pauseTimer: () => study.pause(),
+  resetTimer: () => study.reset(),
+  finishStudy: () => study.finish(),
   waterPlants,
   openModal,
   showChallengeTab,
   saveProfile,
   exportData,
-  liveStart,
-  livePause,
-  leaveRoom,
+  liveStart: () => setFocus('focus'),
+  livePause: () => setFocus('break'),
+  leaveRoom: () => exitRoom('rooms', true),
+  joinByCode: () => joinRoom(),
+  refreshRooms,
   sendChat,
   closeModal,
   createRoom,
   addFriend,
   inviteFriend,
-  setTimer: (value) => setTimer(Number(value)),
+  setTimer: (value) => study.reset(Number(value)),
   claimReward: (_, data) => claimReward(Number(data.index), Number(data.cost)),
   viewBadges: () => {
     go('challenges')
@@ -848,11 +1064,11 @@ document.addEventListener('click', (event) => {
 
 // 表單、篩選和鍵盤事件分別綁定在原本的欄位。
 $('auth-form').addEventListener('submit', handleAuth)
+$('room-code').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') joinRoom()
+})
 $('room-search').addEventListener('input', renderRooms)
 $('room-filter').addEventListener('change', renderRooms)
-$('chat-input').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') sendChat()
-})
 document
   .querySelectorAll('[data-action="toggleFurniture"]')
   .forEach((input) => {

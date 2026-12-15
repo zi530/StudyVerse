@@ -1,4 +1,5 @@
-﻿# StudyVerse
+﻿哈囉圓形!
+# StudyVerse
 
 企業資料通訊期末專題，目標是多人連網的線上自習室。使用原生 HTML、CSS、JavaScript、ES Modules 和 Vite。會員使用 Supabase Auth，個人資料讀寫 PostgreSQL 的 profiles。多人互動仍為本機展示，預計日後串接 Realtime 並部署至 Vercel。
 

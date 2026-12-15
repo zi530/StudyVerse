@@ -1698,3 +1698,17 @@ body {
     width: 100%;
   }
 }
+
+/* 自習室聊天沿用原有訊息泡泡，讓長字串在手機上也能換行。 */
+#view-live .grid > .card { min-width: 0; overflow-wrap: anywhere; }
+.chat-card .chatbox { grid-template-columns: minmax(0, 1fr); overflow-anchor: none; }
+.chat-card .bubble { min-width: 0; justify-self: start; }
+.chat-card .bubble.me { justify-self: end; }
+.chat-card .bubble div { white-space: pre-wrap; }
+.chat-card .bubble small { display: block; font-size: 12px; margin-bottom: 4px; }
+.chat-card .bubble img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 6px; }
+.chat-compose { margin-top: 10px; }
+#chat-input { min-width: 0; flex: 1; resize: vertical; max-height: 140px; }
+#chat-more { font-size: 12px; padding: 6px 10px; margin-bottom: 8px; }
+#chat-error:not(:empty) { display: block; margin-top: 10px; color: #a34c42; }
+.chat-card button:disabled { opacity: .65; cursor: wait; }

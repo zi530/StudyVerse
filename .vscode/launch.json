@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "StudyVerse 一鍵開啟",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/vite/bin/vite.js",
+      "cwd": "${workspaceFolder}",
+      "console": "internalConsole",
+      "env": { "NO_COLOR": "1" },
+      "serverReadyAction": {
+        "pattern": "(?:Local:|for this project at)\\s+(http://localhost:[0-9]+/)",
+        "uriFormat": "%s",
+        "action": "openExternally"
+      }
+    }
+  ]
+}
