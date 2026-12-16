@@ -40,7 +40,7 @@ npm.cmd run dev
 | 路徑 | 用途 |
 | --- | --- |
 | index.html | 頁面結構與模組入口 |
-| public/assets/ | 原始 PNG 插圖，程式使用 /assets/檔名.png |
+| public/assets/ | 原始 PNG 插圖；程式依 Vite `base` 產生資源網址 |
 | src/styles/main.css | 共用樣式、各頁外觀與響應式設定 |
 | src/main.js | 事件、導覽、計時、畫面更新與本機儲存 |
 | src/lib/supabase.js | 驗證環境設定、建立共用 Client、開發期測試 |
@@ -81,6 +81,10 @@ npm.cmd run build
 npm.cmd run preview
 ~~~
 
-建置輸出至 dist/，preview 用於本機驗收。正式版不執行開發連線測試。未來在 Vercel 設定相同兩個前端環境變數，建置指令使用 npm run build，輸出目錄為 dist。部署時記得將正式網站加入 Auth 允許的重新導向網址。
+建置輸出至 dist/，preview 用於本機驗收。正式版不執行開發連線測試。GitHub Pages 使用 `.github/workflows/deploy.yml`，每次推送到 `main` 會建置並發佈 `dist/`。請在 GitHub 儲存庫的 **Settings → Pages → Build and deployment → Source** 選擇 **GitHub Actions**。網址使用 `https://zi530.github.io/StudyVerse/`；Vite 的 `base` 已設定為 `/StudyVerse/`，HTML、CSS 與執行時插圖會使用此子路徑。
+
+Supabase Auth 的 URL Configuration 也需將 `https://zi530.github.io/StudyVerse/` 加入允許的重新導向網址。部署至其他平台時，請另行確認其子路徑設定與 Vite `base` 相符。
+
+GitHub Actions 建置需要 Supabase 前端設定。在儲存庫 **Settings → Secrets and variables → Actions → Variables** 新增 `VITE_SUPABASE_URL` 與 `VITE_SUPABASE_PUBLISHABLE_KEY`（僅使用 Publishable Key；此設定會編入公開前端，不可放入 Secret Key 或 service_role）。
 
 原始 README 留言「哈囉圓形」

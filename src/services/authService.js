@@ -43,7 +43,10 @@ export function signUp(email, password, name) {
         password,
         options: {
           data: { display_name: name.trim() },
-          emailRedirectTo: window.location.origin + '/',
+          emailRedirectTo: new URL(
+            import.meta.env.BASE_URL,
+            window.location.origin,
+          ).href,
         },
       }),
     '註冊失敗，請檢查信箱及密碼或稍後重試。',
