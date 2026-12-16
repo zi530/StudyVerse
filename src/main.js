@@ -30,8 +30,12 @@ import {
 } from './services/friendService.js'
 
 // 本機展示資料與共用工具
+function assetPath(name) {
+  return `${import.meta.env.BASE_URL}assets/${name}.png`
+}
+
 function sticker(name, alt = '', cls = '') {
-  return `<img class="sv-sticker ${cls}" src="/assets/${name}.png" alt="${alt}" loading="lazy">`
+  return `<img class="sv-sticker ${cls}" src="${assetPath(name)}" alt="${alt}" loading="lazy">`
 }
 const defaults = {
   name: '學習者',
@@ -245,8 +249,7 @@ function renderGarden() {
     l.id = 'scene-lamp'
     l.className = 'furniture-label'
     l.style.cssText = 'right:27%;bottom:37%'
-    l.innerHTML =
-      '<img class="sv-sticker sm" src="/assets/lamp.png" alt=""> 暖光桌燈'
+    l.innerHTML = `<img class="sv-sticker sm" src="${assetPath('lamp')}" alt=""> 暖光桌燈`
     $('scene').append(l)
   }
   ;['shelf', 'desk', 'lamp'].forEach(
@@ -293,7 +296,7 @@ function renderRooms() {
     : '<button class="btn secondary" data-action="go" data-value="rooms">探索自習室</button>'
   $('rooms-list').innerHTML =
     matches.map((r) => roomCard(r)).join('') ||
-    `<div class="empty-state"><img src="/assets/night-room.png" alt=""><b>${esc(roomNotice || '找不到符合的自習室')}</b></div>`
+    `<div class="empty-state"><img src="${assetPath('night-room')}" alt=""><b>${esc(roomNotice || '找不到符合的自習室')}</b></div>`
 }
 
 async function refreshRooms() {
@@ -507,7 +510,7 @@ function renderFriends() {
           `<div class="friend between"><div><b>${sticker('avatar', '學習夥伴')} ${esc(f.display_name || '學習夥伴')}</b><div class="muted">${statusLabels[f.focus_status] || '目前離線'}</div></div><button class="btn secondary" data-action="inviteFriend" data-value="${esc(f.user_id)}">邀請專注</button></div>`,
       )
       .join('') ||
-    `<div class="empty-state"><img src="/assets/study-friends.png" alt=""><b>還沒有好友</b><span>新增好友，一起累積學習時光。</span></div>`
+    `<div class="empty-state"><img src="${assetPath('study-friends')}" alt=""><b>還沒有好友</b><span>新增好友，一起累積學習時光。</span></div>`
   $('friend-count').textContent = state.friends.length + ' 人'
   renderFriendRequests()
   renderRoomInvites()
@@ -655,7 +658,7 @@ function renderChallenges() {
   $('challenge-list').innerHTML = questDefs
     .map(
       (q, i) =>
-        `<div class="quest-card ${state.challenges[i] ? 'done' : ''}"><div class="quest-icon"><img src="/assets/${q.icon}.png" alt=""></div><div class="quest-copy"><b>${q.title}</b><small>${q.desc}</small></div><span class="quest-reward">${state.challenges[i] ? '已完成' : '+' + q.reward + ' XP'}</span></div>`,
+        `<div class="quest-card ${state.challenges[i] ? 'done' : ''}"><div class="quest-icon"><img src="${assetPath(q.icon)}" alt=""></div><div class="quest-copy"><b>${q.title}</b><small>${q.desc}</small></div><span class="quest-reward">${state.challenges[i] ? '已完成' : '+' + q.reward + ' XP'}</span></div>`,
     )
     .join('')
   $('challenge-progress').textContent = done + ' / ' + questDefs.length
@@ -701,14 +704,14 @@ function renderBadges() {
   $('badge-grid').innerHTML = items
     .map(
       ([n, d, ok, ic]) =>
-        `<div class="badge-item ${ok ? '' : 'locked'}"><img src="/assets/${ic}.png" alt=""><b>${n}</b><small>${ok ? '已解鎖' : d}</small></div>`,
+        `<div class="badge-item ${ok ? '' : 'locked'}"><img src="${assetPath(ic)}" alt=""><b>${n}</b><small>${ok ? '已解鎖' : d}</small></div>`,
     )
     .join('')
   $('profile-badges').innerHTML = items
     .slice(0, 3)
     .map(
       ([n, d, ok, ic]) =>
-        `<div class="badge-mini"><img src="/assets/${ic}.png" alt="">${n}<br><span class="muted">${ok ? '已解鎖' : '尚未解鎖'}</span></div>`,
+        `<div class="badge-mini"><img src="${assetPath(ic)}" alt="">${n}<br><span class="muted">${ok ? '已解鎖' : '尚未解鎖'}</span></div>`,
     )
     .join('')
 }
@@ -740,7 +743,7 @@ function renderRewards() {
   $('reward-grid').innerHTML = items
     .map(
       ([n, d, c, ic], i) =>
-        `<div class="reward-item"><img src="/assets/${ic}.png" alt=""><b>${n}</b><small>${d}</small><button class="btn ${state.claimedRewards.includes(i) ? 'secondary' : ''}" ${state.claimedRewards.includes(i) || state.xp < c ? 'disabled' : ''} data-action="claimReward" data-index="${i}" data-cost="${c}">${state.claimedRewards.includes(i) ? '已兌換' : c + ' XP 兌換'}</button></div>`,
+        `<div class="reward-item"><img src="${assetPath(ic)}" alt=""><b>${n}</b><small>${d}</small><button class="btn ${state.claimedRewards.includes(i) ? 'secondary' : ''}" ${state.claimedRewards.includes(i) || state.xp < c ? 'disabled' : ''} data-action="claimReward" data-index="${i}" data-cost="${c}">${state.claimedRewards.includes(i) ? '已兌換' : c + ' XP 兌換'}</button></div>`,
     )
     .join('')
 }
@@ -781,7 +784,7 @@ function renderAnalytics() {
           `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}・${esc(r.date)}</span></div>`,
       )
       .join('') ||
-    '<div class="empty-state"><img src="/assets/open-book.png" alt=""><b>等待你的第一筆紀錄</b><span>完成專注後，學習統計會自動更新。</span></div>'
+    `<div class="empty-state"><img src="${assetPath('open-book')}" alt=""><b>等待你的第一筆紀錄</b><span>完成專注後，學習統計會自動更新。</span></div>`
   const days = stats?.lastSevenDays || []
   const vals = days.map((day) => Number((day.seconds / 60).toFixed(2)))
   $('analytics-chart').innerHTML = vals
@@ -801,7 +804,7 @@ function renderRecords() {
           `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}</span></div>`,
       )
       .join('') ||
-    '<div class="empty-state"><img src="/assets/pomodoro.png" alt=""><b>還沒有專注紀錄</b><span>開始第一段專注，讓努力留下足跡。</span></div>'
+    `<div class="empty-state"><img src="${assetPath('pomodoro')}" alt=""><b>還沒有專注紀錄</b><span>開始第一段專注，讓努力留下足跡。</span></div>`
 }
 
 function renderAll(keepProfileDraft = false) {
@@ -845,7 +848,7 @@ function renderAll(keepProfileDraft = false) {
           `<div class="record between"><b>${esc(r.subject)}</b><span>${formatTime(r.seconds)}・${esc(r.date)}</span></div>`,
       )
       .join('') ||
-    '<div class="empty-state"><img src="/assets/open-book.png" alt=""><b>還沒有學習紀錄</b><span>完成第一段專注後，這裡會留下你的足跡。</span></div>'
+    `<div class="empty-state"><img src="${assetPath('open-book')}" alt=""><b>還沒有學習紀錄</b><span>完成第一段專注後，這裡會留下你的足跡。</span></div>`
   renderGarden()
   renderRooms()
   renderFriends()
