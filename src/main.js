@@ -11,6 +11,23 @@ import {
 } from './services/authService.js'
 import { getProfile, updateProfile } from './services/profileService.js'
 import { setRememberMe } from './lib/supabase.js'
+import {
+  getGardenState,
+  waterPlant,
+  setFurniture,
+  claimReward as apiClaimReward,
+  syncDailyQuests,
+} from './services/gardenService.js'
+import {
+  sendFriendRequest,
+  respondFriendRequest,
+  getFriends,
+  getFriendRequests,
+  getRoomInvites,
+  inviteToRoom as apiInviteToRoom,
+  acceptRoomInvite,
+  declineRoomInvite,
+} from './services/friendService.js'
 
 // 本機展示資料與共用工具
 function sticker(name, alt = '', cls = '') {
@@ -23,70 +40,80 @@ const defaults = {
   streak: 0,
   furniture: { shelf: true, desk: true, lamp: true },
   records: [],
-  friends: ['Amy', 'Kevin', 'Yuki'],
+  friends: [],
   challenges: [false, false, false, false, false],
   bio: '',
   subject: '財務管理',
   weeklyGoal: 15,
-  challengeDate: new Date().toLocaleDateString('sv-SE', {
-    timeZone: 'Asia/Taipei',
-  }),
   challengeXP: 0,
   claimedRewards: [],
+  joinedRoomToday: false,
+  wateredToday: false,
+  invitedToday: false,
 }
 let currentUser = null
 let state = structuredClone(defaults)
+let friendRequests = []
+let roomInvites = []
 
-// 只讀取目前 UUID 的展示進度，深拷貝避免共用陣列。
-function loadProgress() {
-  try {
-    state = {
-      ...structuredClone(defaults),
-      ...JSON.parse(
-        localStorage.getItem('studyverse-state:' + currentUser.id) || '{}',
-      ),
-    }
-    state.records = [] // 不匯入舊展示紀錄
-    delete state.rooms // 不沿用舊展示房間
-    state.furniture = { ...defaults.furniture, ...state.furniture }
-    state.challenges = Array.isArray(state.challenges)
-      ? [...state.challenges, false, false].slice(0, 5)
-      : [false, false, false, false, false]
-    state.claimedRewards = state.claimedRewards || []
-    state.challengeXP = state.challengeXP || 0
-    state.weeklyGoal = state.weeklyGoal || 15
-    state.subject = state.subject || '財務管理'
-    state.bio = state.bio || ''
-    if (
-      state.challengeDate !==
-      new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' })
-    ) {
-      state.challenges = [false, false, false, false, false]
-      state.challengeDate = new Date().toLocaleDateString('sv-SE', {
-        timeZone: 'Asia/Taipei',
-      })
-      state.challengeXP = 0
-      state.joinedRoomToday = false
-      state.wateredToday = false
-      state.invitedToday = false
-    }
-  } catch (e) {
-    state = structuredClone(defaults)
+// 花園、每日挑戰、好友都改由資料庫保存，登入後向伺服器讀取一次。
+// 用 allSettled 容錯：對應的 SQL migration 尚未執行時仍可正常登入，只是那幾個區塊維持預設值。
+async function loadServerState(user) {
+  const results = await Promise.allSettled([
+    getGardenState(),
+    syncDailyQuests(),
+    getFriends(),
+    getFriendRequests(),
+    getRoomInvites(),
+  ])
+  if (user !== currentUser) return
+  const [gardenRow, questsRow, friendList, reqs, invites] = results.map((r) =>
+    r.status === 'fulfilled' ? r.value : null,
+  )
+  if (gardenRow) applyGarden(gardenRow)
+  if (questsRow) applyQuests(questsRow)
+  state.friends = friendList || []
+  friendRequests = reqs || []
+  roomInvites = invites || []
+  if (results.some((r) => r.status === 'rejected')) {
+    toast('部分功能尚未啟用（花園／挑戰／好友），請確認資料庫 migration 是否已執行。')
   }
 }
-function saveProgress() {
-  if (!currentUser) return
-  const { name, bio, goal, weeklyGoal, subject, records, ...progress } = state
-  localStorage.setItem(
-    'studyverse-state:' + currentUser.id,
-    JSON.stringify(progress),
-  )
+function applyGarden(row) {
+  state.furniture = { ...defaults.furniture, ...row.furniture }
+  state.waterCount = row.water_count
+  state.claimedRewards = row.claimed_rewards || []
+}
+function applyQuests(row) {
+  state.challenges = row.completed
+  state.challengeXP = row.xp_from_quests
+  state.joinedRoomToday = row.joined_room
+  state.wateredToday = row.watered_plant
+  state.invitedToday = row.invited_friend
+}
+async function refreshXp() {
+  const user = currentUser
+  try {
+    const profile = await getProfile()
+    if (user !== currentUser || profile.id !== user.id) return
+    state.xp = profile.xp || 0
+    renderAll()
+  } catch {
+    // 僅影響顯示用的 XP 數字，失敗時維持目前畫面即可，不打擾使用者。
+  }
+}
+async function syncQuests(flags) {
+  const user = currentUser
+  try {
+    const row = await syncDailyQuests(flags)
+    if (user !== currentUser) return
+    applyQuests(row)
+    renderAll()
+  } catch {
+    // 背景同步，失敗不中斷操作，下次觸發時會重試。
+  }
 }
 const $ = (id) => document.getElementById(id)
-function persist() {
-  saveProgress()
-  renderAll()
-}
 function toast(msg) {
   $('toast').textContent = msg
   $('toast').classList.add('show')
@@ -165,6 +192,7 @@ async function refreshStudy() {
     stats = summary
     state.records = records.map(asRecord)
     renderAll(true)
+    syncQuests({})
   } catch (error) {
     if (user === currentUser && version === studyVersion) {
       $('analytics-records').textContent = error.message
@@ -174,25 +202,38 @@ async function refreshStudy() {
 }
 function studySaved(row) {
   if (row.status === 'completed') {
-    if (!row.room_id) state.xp += 15
-    persist()
     toast(row.room_id ? '共同專注已儲存！' : '專注完成！獲得 15 XP')
+    if (!row.room_id) refreshXp()
   } else toast('已取消本次專注。')
   refreshStudy()
+  syncQuests({})
 }
 
 // 花園成長與家具顯示
-function waterPlants() {
-  state.xp += 15
-  state.waterCount = (state.waterCount || 0) + 1
-  state.wateredToday = true
-  toast('植物喝飽水了！+15 XP')
-  persist()
+async function waterPlants() {
+  const user = currentUser
+  try {
+    const row = await waterPlant()
+    if (user !== currentUser) return
+    applyGarden(row)
+    toast('植物喝飽水了！+15 XP')
+    renderAll()
+    await refreshXp()
+    syncQuests({ wateredPlant: true })
+  } catch (error) {
+    if (user === currentUser) toast(error.message)
+  }
 }
-function toggleFurniture(k, val) {
-  state.furniture[k] = val
-  persist()
-  toast(val ? '家具已擺放' : '家具已收起')
+async function toggleFurniture(k, val) {
+  try {
+    const row = await setFurniture(k, val)
+    applyGarden(row)
+    toast(val ? '家具已擺放' : '家具已收起')
+    renderAll()
+  } catch (error) {
+    toast(error.message)
+    renderGarden()
+  }
 }
 function renderGarden() {
   ;['shelf', 'desk'].forEach((k) => {
@@ -371,7 +412,7 @@ async function enterRoom(room, user) {
   $('live-code').textContent = '房間代碼 ' + room.room_code
   $('room-code').value = ''
   titles.live[0] = room.name
-  state.joinedRoomToday = true
+  syncQuests({ joinedRoom: true })
   go('live')
   current.members = members
   openChat(current, user.id, members, (people) => {
@@ -459,73 +500,156 @@ function exitRoom(view, remove = false) {
 }
 
 function renderFriends() {
-  $('friends-list').innerHTML = state.friends
-    .map(
-      (n, i) =>
-        `<div class="friend between"><div><b>${sticker('avatar', '學習夥伴')} ${esc(n)}</b><div class="muted"> ${i === 0 ? '專注中' : '今日可一起學習'}</div></div><button class="btn secondary" data-action="inviteFriend" data-value="${esc(n)}">邀請專注</button></div>`,
-    )
-    .join('')
+  $('friends-list').innerHTML =
+    state.friends
+      .map(
+        (f) =>
+          `<div class="friend between"><div><b>${sticker('avatar', '學習夥伴')} ${esc(f.display_name || '學習夥伴')}</b><div class="muted">${statusLabels[f.focus_status] || '目前離線'}</div></div><button class="btn secondary" data-action="inviteFriend" data-value="${esc(f.user_id)}">邀請專注</button></div>`,
+      )
+      .join('') ||
+    `<div class="empty-state"><img src="/assets/study-friends.png" alt=""><b>還沒有好友</b><span>新增好友，一起累積學習時光。</span></div>`
   $('friend-count').textContent = state.friends.length + ' 人'
+  renderFriendRequests()
+  renderRoomInvites()
 }
-function inviteFriend(n) {
-  state.invitedToday = true
-  persist()
-  toast('已送出邀請給 ' + n + '（示範通知）')
+function renderFriendRequests() {
+  const box = $('friend-requests-list')
+  if (!box) return
+  const incoming = friendRequests.filter((r) => r.direction === 'incoming')
+  const outgoing = friendRequests.filter((r) => r.direction === 'outgoing')
+  box.innerHTML =
+    incoming
+      .map(
+        (r) =>
+          `<div class="friend between"><b>${esc(r.display_name || '學習夥伴')}</b><div class="row"><button class="btn secondary" data-action="respondFriend" data-value="${esc(r.id)}" data-accept="1">接受</button><button class="btn ghost" data-action="respondFriend" data-value="${esc(r.id)}" data-accept="0">拒絕</button></div></div>`,
+      )
+      .join('') +
+      outgoing
+        .map(
+          (r) =>
+            `<div class="friend between"><b>${esc(r.display_name || '學習夥伴')}</b><span class="muted">已送出邀請，等待對方確認</span></div>`,
+        )
+        .join('') || '<p class="muted">目前沒有待處理的好友邀請。</p>'
+}
+function renderRoomInvites() {
+  const box = $('room-invites-list')
+  if (!box) return
+  box.innerHTML =
+    roomInvites
+      .map(
+        (i) =>
+          `<div class="room between"><div><b>${esc(i.room_name)}</b><p class="muted">${esc(i.inviter_name || '朋友')} 邀請你加入</p></div><div class="row"><button class="btn secondary" data-action="acceptInvite" data-value="${esc(i.id)}">加入</button><button class="btn ghost" data-action="declineInvite" data-value="${esc(i.id)}">拒絕</button></div></div>`,
+      )
+      .join('') || '<p class="muted">目前沒有自習室邀請。</p>'
+}
+async function refreshFriends() {
+  const user = currentUser
+  try {
+    const [list, reqs] = await Promise.all([getFriends(), getFriendRequests()])
+    if (user !== currentUser) return
+    state.friends = list
+    friendRequests = reqs
+    renderFriends()
+  } catch (error) {
+    if (user === currentUser) toast(error.message)
+  }
+}
+async function addFriend() {
+  const email = $('new-friend').value.trim()
+  if (!email) return toast('請輸入好友的電子郵件')
+  try {
+    const req = await sendFriendRequest(email)
+    closeModal()
+    toast(req.status === 'accepted' ? '已成為好友！' : '已送出好友邀請')
+    await refreshFriends()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+async function respondFriend(id, accept) {
+  try {
+    await respondFriendRequest(id, accept)
+    toast(accept ? '已成為好友！' : '已拒絕邀請')
+    await refreshFriends()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+function inviteFriend(id) {
+  const friend = state.friends.find((f) => f.user_id === id)
+  syncQuests({ invitedFriend: true })
+  toast('已送出專注邀請給 ' + (friend?.display_name || '好友') + '（示範通知）')
+}
+async function inviteFriendToRoom(friendId) {
+  if (!activeRoom) return
+  try {
+    await apiInviteToRoom(activeRoom.id, friendId)
+    closeModal()
+    toast('已送出自習室邀請')
+  } catch (error) {
+    toast(error.message)
+  }
+}
+async function acceptInvite(id) {
+  try {
+    await acceptRoomInvite(id)
+    toast('已加入自習室')
+    roomInvites = roomInvites.filter((i) => i.id !== id)
+    renderRoomInvites()
+    refreshRooms()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+async function declineInvite(id) {
+  try {
+    await declineRoomInvite(id)
+    roomInvites = roomInvites.filter((i) => i.id !== id)
+    renderRoomInvites()
+  } catch (error) {
+    toast(error.message)
+  }
 }
 
 // 每日挑戰、徽章與獎勵
+// 任務內容與獎勵需對應 supabase/migrations/005_gamification.sql 的 sync_daily_quests，
+// 完成判定與加 XP 都在伺服器端執行，這裡只負責顯示。
 const questDefs = [
   {
     title: '完成一段 25 分鐘專注',
     desc: '完成一段完整的專注時段，替今天揭開序幕。',
     reward: 20,
     icon: 'pomodoro',
-    test: () => stats?.todayLongestSeconds >= 1500,
   },
   {
     title: '今日累積學習 2 小時',
     desc: '累積 120 分鐘專注時間，穩定前進。',
     reward: 40,
     icon: 'calendar',
-    test: () => todayMinutes() >= 120,
   },
   {
     title: '加入一次線上自習室',
     desc: '走進共學空間，和其他學習者一起努力。',
     reward: 20,
     icon: 'open-book',
-    test: () => !!state.joinedRoomToday,
   },
   {
     title: '為花園植物澆水',
     desc: '照顧你的植物，讓花園繼續成長。',
     reward: 15,
     icon: 'watering-can',
-    test: () => !!state.wateredToday,
   },
   {
     title: '邀請好友一起專注',
     desc: '送出一則共學邀請，分享你的專注時光。',
     reward: 25,
     icon: 'study-friends',
-    test: () => !!state.invitedToday,
   },
 ]
 function todayMinutes() {
   return (stats?.todaySeconds ?? 0) / 60
 }
-function syncDailyChallenges() {
-  questDefs.forEach((q, i) => {
-    if (q.test() && !state.challenges[i]) {
-      state.challenges[i] = true
-      state.xp += q.reward
-      state.challengeXP += q.reward
-    }
-  })
-}
 function renderChallenges() {
-  syncDailyChallenges()
-  saveProgress()
   const done = state.challenges.filter(Boolean).length,
     pct = Math.round((done / questDefs.length) * 100)
   $('challenge-list').innerHTML = questDefs
@@ -620,12 +744,17 @@ function renderRewards() {
     )
     .join('')
 }
-function claimReward(i, c) {
+async function claimReward(i, c) {
   if (state.claimedRewards.includes(i) || state.xp < c) return
-  state.xp -= c
-  state.claimedRewards.push(i)
-  persist()
-  toast('獎勵兌換成功！')
+  try {
+    const row = await apiClaimReward(i, c)
+    applyGarden(row)
+    toast('獎勵兌換成功！')
+    renderAll()
+    await refreshXp()
+  } catch (error) {
+    toast(error.message)
+  }
 }
 function showChallengeTab(tab) {
   document
@@ -742,6 +871,7 @@ function applyProfile(profile) {
     option.dataset.custom = 'true'
     subjects.add(option)
   }
+  state.xp = profile.xp || 0
   titles.home[0] = '哈囉，' + state.name + '！'
   if ($('view-home').classList.contains('active'))
     $('page-title').textContent = titles.home[0]
@@ -779,30 +909,31 @@ async function saveProfile() {
   }
 }
 
-// 建立房間與新增好友的對話框
+// 建立房間、新增好友與邀請好友加入自習室的對話框
 function openModal(type) {
   $('modal').classList.add('show')
   if (type === 'create-room') {
     $('modal-title').textContent = '建立自習室'
     $('modal-body').innerHTML =
       `<input id="new-room" maxlength="60" class="field" placeholder="自習室名稱"><select id="new-type" class="field"><option>自由自習</option><option>考試準備</option><option>英文學習</option><option>財務管理</option><option>程式設計</option></select><label class="toggle"><input type="checkbox" id="new-private">私人房間（使用代碼加入）</label><button class="btn" data-action="createRoom">建立房間</button>`
+  } else if (type === 'invite-room') {
+    $('modal-title').textContent = '邀請好友加入自習室'
+    $('modal-body').innerHTML = state.friends.length
+      ? state.friends
+          .map(
+            (f) =>
+              `<div class="friend between"><b>${esc(f.display_name || '學習夥伴')}</b><button class="btn secondary" data-action="inviteToRoom" data-value="${esc(f.user_id)}">邀請加入</button></div>`,
+          )
+          .join('')
+      : '<p class="muted">還沒有好友，先到好友社群加一位吧。</p>'
   } else {
     $('modal-title').textContent = '新增好友'
     $('modal-body').innerHTML =
-      `<input id="new-friend" class="field" placeholder="輸入好友名稱"><button class="btn" data-action="addFriend">新增好友</button>`
+      `<input id="new-friend" type="email" class="field" placeholder="輸入好友的電子郵件"><button class="btn" data-action="addFriend">送出邀請</button>`
   }
 }
 function closeModal() {
   $('modal').classList.remove('show')
-}
-function addFriend() {
-  let n = $('new-friend').value.trim()
-  if (!n) return toast('請輸入好友名稱')
-  if (state.friends.includes(n)) return toast('好友已存在')
-  state.friends.push(n)
-  closeModal()
-  persist()
-  toast('好友已新增')
 }
 
 async function exportData() {
@@ -886,6 +1017,8 @@ function resetAccount() {
   $('page-sub').textContent = titles.home[1]
   $('profile-subject').querySelector('[data-custom]')?.remove()
   state = structuredClone(defaults)
+  friendRequests = []
+  roomInvites = []
   $('main-app').classList.remove('authenticated')
   $('auth-screen').style.display = 'grid'
   $('auth-form').reset()
@@ -928,8 +1061,9 @@ async function restoreAccount() {
     const profile = await getProfile()
     if (version !== revision || profile.id !== session.user.id) return
     currentUser = session.user
-    loadProgress()
     applyProfile(profile)
+    await loadServerState(currentUser)
+    if (version !== revision) return
     study.attach({
       id: currentUser.id,
       notify: toast,
@@ -1049,6 +1183,10 @@ const actions = {
   createRoom,
   addFriend,
   inviteFriend,
+  respondFriend: (id, data) => respondFriend(id, data.accept === '1'),
+  acceptInvite,
+  declineInvite,
+  inviteToRoom: (id) => inviteFriendToRoom(id),
   setTimer: (value) => study.reset(Number(value)),
   claimReward: (_, data) => claimReward(Number(data.index), Number(data.cost)),
   viewBadges: () => {
